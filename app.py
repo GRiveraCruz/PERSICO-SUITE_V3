@@ -9134,7 +9134,7 @@ def _req_resumen_jobs(wip):
                 fr_reas.append(fr)
                 comp = float(r.get("cantidad_comprada") or 0)
                 if tipo == "manufactura":
-                    fr_ord.append(1.0 if r.get("status") in ("Comprado", "Orden interna", "Fabricado") else 0.0)
+                    fr_ord.append(1.0 if r.get("status") in ("Comprado", "Orden interna", "OP + OC", "Fabricado") else 0.0)
                 elif comp: fr_ord.append(min(1.0 - fr, comp / q) if q > 0 else 0.0)
                 else:    fr_ord.append((1.0 - fr) if r.get("status") == "Comprado" else 0.0)   # marcado a mano
                 fr_cub.append(min(1.0, fr + fr_ord[-1]))     # rev66: parte cubierta (reasignada + ordenada)
@@ -14815,6 +14815,11 @@ def _req_actualizar_renglon(row, data):
         if op and ((nuevo_status and nuevo_status != row.data.get("status")) or cambia_fab):
             return (f"Esta pieza está en la Orden de Producción {op}; su estatus y fabricación los "
                     "controla la orden (concluirla → Fabricado, cancelarla → Solicitado).")
+        if row.data.get("fabricacion") == "Mixta" and float(row.data.get("cantidad_comprada") or 0) > 0:   # rev192
+            if cambia_fab:
+                return "Esta pieza Mixta ya tiene orden de compra; su fabricación no se puede cambiar. Para cambiarla, elimina o cancela la orden."
+            if nuevo_status and nuevo_status != row.data.get("status"):
+                return "El estatus de una pieza Mixta lo controlan su Orden de Producción y su Orden de Compra."
         data.pop("quantity", None)       # en manufactura quantity = normal + mirror (no directa)
         if ("qty_normal" in data or "qty_mirror" in data) and op:
             return f"La pieza está en la Orden de Producción {op}; sus cantidades no se pueden cambiar."
@@ -14840,9 +14845,12 @@ def _req_actualizar_renglon(row, data):
             if fab and fab not in REQ_FABRICACION:
                 return f"Fabricación inválida. Debe ser: {', '.join(REQ_FABRICACION)}"
             if fab != row.data.get("fabricacion", ""):
+                era_mixta = row.data.get("fabricacion") == "Mixta"
                 row.data["fabricacion"] = fab
                 row.data["fabricacion_por"] = session.get("user", "")
                 row.data["fabricacion_fecha"] = datetime.datetime.now().isoformat()
+                if fab == "Mixta": _req_estatus_mixta(row.data, row)           # rev192
+                elif era_mixta: row.data.pop("mixta_falta", None)
         for campo in ("material", "acabado"):
             if campo in data: row.data[campo] = str(data[campo]).strip()
         nuevo_status = None           # ya se procesó arriba
@@ -15049,6 +15057,25 @@ def _req_cubierto(d):
     q = float(d.get("quantity") or 0)
     return q > 0 and float(d.get("cantidad_reasignada") or 0) + float(d.get("cantidad_comprada") or 0) >= q
 
+def _req_es_mixta(d):
+    return d.get("tipo") == "manufactura" and d.get("fabricacion") == "Mixta"
+
+def _req_estatus_mixta(d, row=None):
+    """rev192: pieza de Manufactura con Fabricación «Mixta»: lleva Orden de Producción Y Orden de Compra.
+    El estatus sale de las dos: ninguna → Solicitado · solo OP → Orden interna · solo OC → Comprado ·
+    ambas → OP + OC · OP concluida → Fabricado. La pieza queda abierta hasta tener las dos."""
+    op = bool(d.get("orden_produccion")); comp = float(d.get("cantidad_comprada") or 0) > 0
+    fin = d.get("op_estado") == "Fabricado"
+    if op and fin: nuevo = "Fabricado"
+    elif op and comp: nuevo = "OP + OC"
+    elif op: nuevo = "Orden interna"
+    elif comp: nuevo = "Comprado"
+    else: nuevo = "Solicitado"
+    d["mixta_falta"] = [x for x, ok in (("OP", op), ("OC", comp)) if not ok]
+    d["status"] = nuevo
+    if row is not None: row.status = nuevo
+    return nuevo
+
 def _req_aplicar_estatus(d, row=None):
     """Recalcula el estatus de un renglón a partir de sus cantidades (Cancelado no se toca):
       - cubierto al 100%        → "Comprado" (si hubo compra) o "Reasignado" (todo salió de Stock)
@@ -15058,6 +15085,8 @@ def _req_aplicar_estatus(d, row=None):
     st = d.get("status") or "Solicitado"
     if st == "Cancelado":
         return st
+    if _req_es_mixta(d):                                                # rev192
+        return _req_estatus_mixta(d, row)
     if st not in REQ_ESTATUS_AUTO:
         d["status_base"] = st
     base = d.get("status_base") or "Solicitado"
@@ -15203,7 +15232,7 @@ def _req_revert_po(po_number):
 # ══════════════════════════════════════════════════════════════════
 #  BOM DE MANUFACTURA — planos PDF
 # ══════════════════════════════════════════════════════════════════
-REQ_STATUS_MANUF = ("Solicitado", "Comprado", "Orden interna", "Fabricado")
+REQ_STATUS_MANUF = ("Solicitado", "Comprado", "Orden interna", "OP + OC", "Fabricado")   # rev192: OP + OC (piezas Mixtas)
 REQ_FABRICACION  = ("Interna", "Externa", "Mixta")
 PLANO_MAX_BYTES  = 25 * 1024 * 1024
 
@@ -15564,10 +15593,11 @@ def _op_sync_requisicion(s, rec, estado_pieza=None, desligar=False):
         d = row.data
         if desligar:
             if d.get("orden_produccion") == rec["folio"]:
-                d.pop("orden_produccion", None); d["status"] = "Solicitado"; row.status = "Solicitado"
+                d.pop("orden_produccion", None); d.pop("op_estado", None); d["status"] = "Solicitado"; row.status = "Solicitado"
         else:
             d["orden_produccion"] = rec["folio"]
-            if estado_pieza: d["status"] = estado_pieza; row.status = estado_pieza
+            if estado_pieza: d["status"] = estado_pieza; row.status = estado_pieza; d["op_estado"] = estado_pieza
+        if _req_es_mixta(d): _req_estatus_mixta(d, row)                 # rev192: conserva lo comprado
         d["status_por"], d["status_fecha"] = user, ahora
         row.data = d; _orm_flag_modified(row, "data")
 
@@ -15794,11 +15824,14 @@ def api_op_create():
             d = row.data
             if d.get("tipo") != "manufactura" or row.job != job:
                 return jsonify({"error": f"{d.get('part_number')} no pertenece al BOM de Manufactura del Job {job}"}), 400
-            if d.get("fabricacion") != "Interna":
-                return jsonify({"error": f"{d.get('part_number')}: solo piezas con Fabricación \"Interna\""}), 400
+            if d.get("fabricacion") not in ("Interna", "Mixta"):                 # rev192: también Mixta
+                return jsonify({"error": f"{d.get('part_number')}: solo piezas con Fabricación \"Interna\" o \"Mixta\""}), 400
             if d.get("orden_produccion"):
                 return jsonify({"error": f"{d.get('part_number')} ya está en la orden {d['orden_produccion']}"}), 400
-            if d.get("status") != "Solicitado":
+            if d.get("fabricacion") == "Mixta":
+                if d.get("status") not in ("Solicitado", "Comprado"):
+                    return jsonify({"error": f"{d.get('part_number')} está {d.get('status')}; no se puede ordenar"}), 400
+            elif d.get("status") != "Solicitado":
                 return jsonify({"error": f"{d.get('part_number')} está {d.get('status')}; solo se ordenan piezas Solicitadas"}), 400
             revs = d.get("revisiones") or []
             piezas.append({"req_item_id": i, "part_id": d.get("part_number"), "tipo": d.get("description", ""),
@@ -16560,8 +16593,8 @@ def api_create_gpo():
             # solo se pueden comprar las marcadas con Fabricación "Externa".
             for it in [x for x in ligados if es_manuf(x)]:
                 f = filas[str(it["req_item_id"])]
-                if f.get("fabricacion") != "Externa":
-                    return jsonify({"error": f"{it.get('part_number')}: solo se compran piezas con Fabricación \"Externa\" (tiene \"{f.get('fabricacion') or 'sin definir'}\")"}), 400
+                if f.get("fabricacion") not in ("Externa", "Mixta"):            # rev192: también Mixta
+                    return jsonify({"error": f"{it.get('part_number')}: solo se compran piezas con Fabricación \"Externa\" o \"Mixta\" (tiene \"{f.get('fabricacion') or 'sin definir'}\")"}), 400
             en_stock = _req_en_stock([x for x in ligados if not es_manuf(x)])
             if en_stock:
                 return jsonify({"error": "Hay materiales con existencia en Stock; no se pueden comprar. Se quitaron de la orden: reasígnalos desde la requisición.",
@@ -16570,7 +16603,10 @@ def api_create_gpo():
                 f = filas.get(str(it["req_item_id"]))
                 if not f:
                     return jsonify({"error": f"El renglón de requisición de {it.get('part_number')} ya no existe"}), 400
-                if f.get("status") not in REQ_ESTATUS_REASIGNABLES:
+                if f.get("tipo") == "manufactura" and f.get("fabricacion") == "Mixta":   # rev192: Mixta con OP se puede comprar
+                    if f.get("status") == "Cancelado" or f["cantidad_pendiente"] <= 0:
+                        return jsonify({"error": f"{it.get('part_number')} ya está comprada por completo en la requisición"}), 400
+                elif f.get("status") not in REQ_ESTATUS_REASIGNABLES:
                     return jsonify({"error": f"{it.get('part_number')} ya está {f.get('status')} en la requisición"}), 400
                 if f.get("tipo") != "manufactura" and float(it.get("quantity") or 0) > f["cantidad_pendiente"]:
                     return jsonify({"error": f"{it.get('part_number')}: se piden {it.get('quantity')} pero solo quedan {f['cantidad_pendiente']:g} pendientes"}), 400
