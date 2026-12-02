@@ -3825,7 +3825,7 @@ function poFiltered(){
     if(mon==='MXN' && r.tipo_cambio>1) return false;
     if(mon==='USD' && r.tipo_cambio<=1) return false;
     if(r.subtotal<minSub) return false;
-    if(gs && !((r.gpo_number||'')+(r.clave||'')+(r.nombre||'')+(r.entregar_a||'')+(r.estatus||'')+' '+(r.po_sae||'')).toString().toLowerCase().includes(gs)) return false;
+    if(gs && !((r.gpo_number||'')+(r.clave||'')+(r.nombre||'')+(r.entregar_a||'')+(r.estatus||'')+' '+(r.po_sae||'')+' '+(r.cotizaciones_ref||'')).toString().toLowerCase().includes(gs)) return false;   // rev193: también por folio de cotización
     return true;
   }).sort((a,b)=>{
     const {key,dir}=sortState.po;
@@ -3906,7 +3906,7 @@ function poRender(){
     const rowIdx = poFiltered().indexOf(r);
     const editBtn = `<button onclick="poOpenEdit(${rowIdx})" class="btn-reload" style="font-size:10px;padding:3px 8px;margin-left:4px" title="Editar registro">Editar</button>`;
     return`<tr>
-      <td style="font-family:'DM Mono',monospace;font-size:11px;color:var(--red);font-weight:600;white-space:nowrap">${esc(String(poLabel))}${r.po_sae?`<div style="font-size:9.5px;color:var(--muted2);font-weight:400" title="No. de PO de SAE">SAE ${esc(r.po_sae)}</div>`:''}</td>
+      <td style="font-family:'DM Mono',monospace;font-size:11px;color:var(--red);font-weight:600;white-space:nowrap">${esc(String(poLabel))}${r.po_sae?`<div style="font-size:9.5px;color:var(--muted2);font-weight:400" title="No. de PO de SAE">SAE ${esc(r.po_sae)}</div>`:''}${r.cotizaciones_ref?`<div style="font-size:9.5px;color:#6d28d9;font-weight:400;white-space:normal;max-width:180px" title="Cotización(es) de referencia">Cot. ${esc(r.cotizaciones_ref)}</div>`:''}${r.fecha_entrega_estimada?`<div style="font-size:9.5px;color:var(--muted2);font-weight:400" title="Fecha estimada de entrega">Entrega ${esc(r.fecha_entrega_estimada)}</div>`:''}</td>
       <td style="color:var(--muted2)">${poFmtDate(r.fecha_doc)}</td>
       <td style="font-family:'DM Mono',monospace;font-size:11px;color:var(--amber)">${esc(r.entregar_a||'—')}</td>
       <td style="font-family:'DM Mono',monospace;font-size:11px;color:var(--gold)">${esc(r.cpo||'—')}</td>
@@ -11148,6 +11148,8 @@ async function openNewGPO() {
     const el = document.getElementById(id); if(el) el.value='';
   });
   { const sa=document.getElementById('gpo-po-sae-aviso'); if(sa) sa.innerHTML=''; }   // rev107
+  { const fe=document.getElementById('gpo-fecha-entrega'); if(fe) fe.value=''; gpoCotRefs=[]; gpoCotRender();          // rev193
+    const ci=document.getElementById('gpo-cot-input'); if(ci) ci.value=''; const cf=document.getElementById('gpo-cot-firmas'); if(cf){ cf.style.display='none'; cf.innerHTML=''; } }
   gpoClearCPOSuggest();
   // Reset moneda to USD
   document.getElementById('gpo-mon-usd').checked = true;
@@ -11629,6 +11631,67 @@ async function deleteIPO(year, clave) {
   } catch(e){toast('Error: '+e.message,'er');}
 }
 
+// ══ rev193: folios de cotización de referencia de la OC (manuales y de solicitudes de firma) ══
+let gpoCotRefs = [], _gpoFirmasCache = null;
+function gpoCotRender(){
+  const box = document.getElementById('gpo-cot-chips'); if(!box) return;
+  box.innerHTML = gpoCotRefs.length ? gpoCotRefs.map((c,i)=>`<span style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;padding:3px 8px;border-radius:12px;background:rgba(37,99,235,.08);border:1px solid rgba(37,99,235,.3)">
+      ${c.solicitud_firma?`<span title="Solicitud de firma" style="font-size:10px;color:#6d28d9;font-weight:700">✍ ${esc(c.solicitud_firma)}</span>`:''}<b style="font-family:'DM Mono',monospace">${esc(c.folio)}</b>
+      <button type="button" onclick="gpoCotQuitar(${i})" title="Quitar" style="background:none;border:none;cursor:pointer;color:var(--muted);font-size:13px;line-height:1;padding:0">×</button></span>`).join('')
+    : '<span style="font-size:11px;color:var(--muted)">Sin folios de referencia.</span>';
+}
+function gpoCotQuitar(i){ gpoCotRefs.splice(i,1); gpoCotRender(); gpoCotPintarFirmas(); }
+function gpoCotTiene(folio, sf){ return gpoCotRefs.some(c=>(sf && c.solicitud_firma===sf) || (!sf && !c.solicitud_firma && c.folio.toUpperCase()===folio.toUpperCase())); }
+function gpoCotAgregarTexto(silencioso){
+  const el = document.getElementById('gpo-cot-input'); if(!el) return;
+  const nuevos = el.value.split(/[,;\n]+/).map(x=>x.trim()).filter(Boolean);
+  nuevos.forEach(f=>{ if(!gpoCotTiene(f,'')) gpoCotRefs.push({folio:f.slice(0,60), solicitud_firma:''}); });
+  el.value=''; if(nuevos.length || !silencioso) gpoCotRender();
+}
+async function gpoCotAbrirFirmas(){
+  const box = document.getElementById('gpo-cot-firmas');
+  if(box.style.display!=='none'){ box.style.display='none'; return; }
+  box.style.display=''; box.innerHTML='<div style="font-size:11px;color:var(--muted)">Cargando solicitudes de firma…</div>';
+  try{
+    const d = await fetch('/api/gpo/folios-firmas').then(r=>r.json());
+    if(d.error){ box.innerHTML=`<div style="color:var(--red);font-size:11px">${esc(d.error)}</div>`; return; }
+    _gpoFirmasCache = d.solicitudes||[];
+    const job = document.getElementById('gpo-job-unico')?.value||'';
+    box.innerHTML = `<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;flex-wrap:wrap">
+        <input type="search" id="gpo-cot-fq" placeholder="Filtrar por folio, proveedor, Job, concepto…" oninput="gpoCotPintarFirmas()" style="flex:1;min-width:200px;font-size:11.5px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--inp)">
+        <label style="font-size:11px;display:flex;gap:4px;align-items:center;cursor:pointer"><input type="checkbox" id="gpo-cot-fjob" ${job?'checked':''} onchange="gpoCotPintarFirmas()"> Solo Job ${esc(job||'seleccionado')}</label>
+        <label style="font-size:11px;display:flex;gap:4px;align-items:center;cursor:pointer"><input type="checkbox" id="gpo-cot-faut" onchange="gpoCotPintarFirmas()"> Solo autorizadas</label>
+        <button type="button" class="btn-reload" style="font-size:11px" onclick="document.getElementById('gpo-cot-firmas').style.display='none'">Listo</button></div>
+      <div id="gpo-cot-flist" style="max-height:220px;overflow:auto"></div>`;
+    gpoCotPintarFirmas();
+  }catch(e){ box.innerHTML=`<div style="color:var(--red);font-size:11px">Error: ${esc(String(e))}</div>`; }
+}
+function gpoCotPintarFirmas(){
+  const L = document.getElementById('gpo-cot-flist'); if(!L || !_gpoFirmasCache) return;
+  const q = (document.getElementById('gpo-cot-fq')?.value||'').toLowerCase().split(/\s+/).filter(Boolean);
+  const job = document.getElementById('gpo-job-unico')?.value||'';
+  const soloJob = document.getElementById('gpo-cot-fjob')?.checked && job, soloAut = document.getElementById('gpo-cot-faut')?.checked;
+  const COL = {Autorizada:'#15803d', Pendiente:'#a16207', Rechazada:'#b91c1c'};
+  const filas = _gpoFirmasCache.filter(x=>(!soloJob || x.job===job) && (!soloAut || x.estatus==='Autorizada')
+      && q.every(w=>[x.id,x.folio,x.proveedor,x.job,x.concepto].join(' ').toLowerCase().includes(w)));
+  L.innerHTML = filas.length ? `<table style="width:100%;border-collapse:collapse;font-size:11.5px"><tbody>${filas.map(x=>{ const on = gpoCotTiene(x.folio||x.id, x.id);
+      return `<tr style="border-top:1px solid var(--border);cursor:pointer" onclick="gpoCotToggleFirma('${esc(x.id)}')">
+        <td style="width:22px"><input type="checkbox" ${on?'checked':''} onclick="event.stopPropagation();gpoCotToggleFirma('${esc(x.id)}')"></td>
+        <td style="white-space:nowrap;color:#6d28d9;font-weight:700">${esc(x.id)}</td>
+        <td style="font-family:'DM Mono',monospace;font-weight:700">${esc(x.folio||'— sin folio —')}</td>
+        <td>${esc(x.proveedor)}</td><td style="white-space:nowrap">${esc(x.job)}</td>
+        <td style="color:var(--muted2)">${esc(x.concepto)}</td>
+        <td style="text-align:right;white-space:nowrap">${x.monto!=null?'$'+Number(x.monto).toLocaleString('es-MX',{minimumFractionDigits:2,maximumFractionDigits:2})+' '+esc(x.moneda):''}</td>
+        <td style="white-space:nowrap;font-weight:600;color:${COL[x.estatus]||'var(--muted)'}">${esc(x.estatus)}</td></tr>`; }).join('')}</tbody></table>`
+    : '<div style="font-size:11px;color:var(--muted);padding:6px">No hay solicitudes de firma con ese filtro.</div>';
+}
+function gpoCotToggleFirma(id){
+  const x = (_gpoFirmasCache||[]).find(s=>s.id===id); if(!x) return;
+  const i = gpoCotRefs.findIndex(c=>c.solicitud_firma===id);
+  if(i>=0) gpoCotRefs.splice(i,1); else gpoCotRefs.push({folio:x.folio||x.id, solicitud_firma:x.id});
+  gpoCotRender(); gpoCotPintarFirmas();
+}
+
 async function saveGPO() {
   if(!gpoSupplier){toast('Selecciona un proveedor','er');return;}
   if(!gpoItems.length){toast('Agrega al menos un item','er');return;}
@@ -11655,6 +11718,8 @@ async function saveGPO() {
       descuento_global_pct: gpoDescModo()==='total' ? (parseFloat(document.getElementById('gpo-desc-global').value)||0) : 0,
       notes:     document.getElementById('gpo-notes').value.trim(),
       po_sae:    (document.getElementById('gpo-po-sae')?.value||'').trim().toUpperCase(),   // rev107
+      fecha_entrega_estimada: document.getElementById('gpo-fecha-entrega')?.value || '',      // rev193
+      cotizaciones_ref: (gpoCotAgregarTexto(true), gpoCotRefs),
       iva_pct:   parseFloat(esquemaSel?.iva_trasladado)||0,
       esquema_tributario: esquemaSel || null,
       moneda,

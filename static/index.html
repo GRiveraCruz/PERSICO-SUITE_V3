@@ -8161,6 +8161,25 @@ tbody tr.q-aw{background:rgba(111,207,151,.09)!important}
         <div id="gpo-po-sae-aviso" style="font-size:11px;margin-top:4px"></div>
       </div>
 
+      <!-- ── rev193: Fecha estimada de entrega ── -->
+      <div>
+        <div class="sl">Fecha estimada de entrega</div>
+        <input type="date" id="gpo-fecha-entrega" style="width:100%;background:var(--inp);border:1px solid var(--border);border-radius:var(--r);color:var(--text);padding:7px 10px;font-size:12px;outline:none;margin-top:6px">
+      </div>
+
+      <!-- ── rev193: Folio(s) de cotización de referencia ── -->
+      <div style="grid-column:1/-1">
+        <div class="sl">Folio(s) de cotización de referencia <span style="opacity:.5">(uno o varios)</span></div>
+        <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
+          <input type="text" id="gpo-cot-input" placeholder="Escribe un folio y presiona Enter (puedes separar varios con coma)" onkeydown="if(event.key==='Enter'){event.preventDefault();gpoCotAgregarTexto();}"
+            style="flex:1;min-width:240px;background:var(--inp);border:1px solid var(--border);border-radius:var(--r);color:var(--text);padding:7px 10px;font-size:12px;outline:none">
+          <button type="button" class="btn-reload" onclick="gpoCotAgregarTexto()">＋ Agregar</button>
+          <button type="button" class="btn-reload" onclick="gpoCotAbrirFirmas()" title="Elegir folios de las solicitudes del Portal de firmas">✍ De solicitudes de firma</button>
+        </div>
+        <div id="gpo-cot-chips" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"></div>
+        <div id="gpo-cot-firmas" style="display:none;margin-top:6px;border:1px solid var(--border);border-radius:8px;padding:8px;background:var(--card,#fff)"></div>
+      </div>
+
       <!-- ── NOTAS GENERALES ── -->
       <div>
         <div class="sl">Notas generales <span style="opacity:.5">(Opcional)</span></div>

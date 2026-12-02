@@ -16550,6 +16550,38 @@ def api_gpo_set_sae(po_number):
             if cambio: po_save(y, recs)
     return jsonify({"ok": True, "po_sae": po_sae})
 
+def _gpo_cot_refs(lista):
+    """rev193: normaliza los folios de cotización de referencia de una OC (manuales o de solicitudes de firma)."""
+    out, vistos = [], set()
+    for x in (lista or [])[:30]:
+        if isinstance(x, str): x = {"folio": x}
+        if not isinstance(x, dict): continue
+        folio = re.sub(r"\s+", " ", str(x.get("folio") or "")).strip()[:60]
+        sf = str(x.get("solicitud_firma") or "").strip().upper()[:20]
+        if not re.match(r"^SF-\d+$", sf): sf = ""
+        if not folio and not sf: continue
+        k = (folio.upper(), sf)
+        if k in vistos: continue
+        vistos.add(k); out.append({"folio": folio or sf, "solicitud_firma": sf})
+    return out
+
+def _gpo_cot_refs_txt(rec):
+    return ", ".join(f"{c['folio']}" + (f" ({c['solicitud_firma']})" if c.get("solicitud_firma") and c["solicitud_firma"] != c["folio"] else "")
+                     for c in rec.get("cotizaciones_ref") or [])
+
+@app.route("/api/gpo/folios-firmas", methods=["GET"])
+def api_gpo_folios_firmas():
+    """rev193: folios de cotización de las solicitudes del Portal de firmas, para ligarlos a una OC."""
+    if not (can("create", "gpo") or can("view", "gpo") or is_admin()): return jsonify({"error": "Sin permiso"}), 403
+    try: L = _fp_get("solicitudes", []) or []
+    except Exception: L = []
+    out = [{"id": x.get("id"), "folio": x.get("folio_cotizacion") or "", "proveedor": x.get("proveedor") or "", "job": x.get("job") or "",
+            "concepto": x.get("concepto") or "", "monto": x.get("monto"), "moneda": x.get("moneda") or "", "estatus": x.get("estatus") or "",
+            "fecha": str(x.get("creado") or "")[:10]}
+           for x in L if x.get("estatus") != "Cancelada"]
+    out.sort(key=lambda r: str(r["id"]), reverse=True)
+    return jsonify({"solicitudes": out})
+
 @app.route("/api/gpo", methods=["POST"])
 def api_create_gpo():
     try:
@@ -16583,6 +16615,11 @@ def api_create_gpo():
             if dups:
                 return jsonify({"duplicado_sae": dups, "po_sae": po_sae,
                                 "error": f"El No. de PO de SAE {po_sae} ya está registrado en {', '.join(d['po_number'] for d in dups)}"}), 409
+        # rev193: fecha estimada de entrega y folios de cotización de referencia
+        fecha_entrega_est = str(data.get("fecha_entrega_estimada") or "").strip()[:10]
+        if fecha_entrega_est and not re.match(r"^\d{4}-\d{2}-\d{2}$", fecha_entrega_est):
+            return jsonify({"error": "Fecha estimada de entrega inválida"}), 400
+        cot_refs = _gpo_cot_refs(data.get("cotizaciones_ref"))
         # Renglones que vienen de Requisición de Compra: no se compra lo que hay en Stock
         # ni más de lo pendiente (pedido − reasignado − ya comprado).
         ligados = [it for it in items if it.get("req_item_id")]
@@ -16685,6 +16722,8 @@ def api_create_gpo():
                 "created_by":    session.get("user",""),
                 "created_at":    now,
                 "po_sae":        po_sae,                                  # rev107
+                "fecha_entrega_estimada": fecha_entrega_est,               # rev193
+                "cotizaciones_ref": cot_refs,                              # rev193: [{folio, solicitud_firma}]
             }
             if po_sae and data.get("confirmar_duplicado_sae"):
                 rec["po_sae_duplicado_confirmado"] = {"por": session.get("user", ""), "fecha": now,
@@ -17645,6 +17684,8 @@ def api_gpo_pdf(po_number):
   {f'<div><span>CPO</span> <b>{rec["cpo"]}</b></div>' if rec.get("cpo") else ''}
   {f'<div><span>Esquema Tributario</span> <b>{rec["esquema_tributario"]["folio"]} — {rec["esquema_tributario"].get("nombre","")}</b></div>' if rec.get("esquema_tributario") else ''}
   <div><span>Solicitado por</span> <b>{rec.get('created_by','')}</b></div>
+  {f'<div><span>Entrega estimada</span> <b>{_html.escape(rec["fecha_entrega_estimada"])}</b></div>' if rec.get("fecha_entrega_estimada") else ''}
+  {f'<div><span>Cotización(es) de referencia</span> <b>{_html.escape(_gpo_cot_refs_txt(rec))}</b></div>' if rec.get("cotizaciones_ref") else ''}
   {f'<div><span>Notas</span> <b>{rec["notes"]}</b></div>' if rec.get("notes") else ''}
 </div>
 <table>
@@ -26074,6 +26115,7 @@ def _gpo_registrar_ipo(rec, po_items, now=None, fx_hoy=None):
             "subtotal_mxn": neto if moneda == "MXN" else round(neto * (fx_hoy or 1.0), 2),
             "estatus": "Emitida", "descuento_financiero": desc_fin, "pct_descuento": pct_ef, "fecha_recepcion": "",
             "gpo_number": po_number, "gpo_pdf": i == 0, "cpo": rec.get("cpo"), "po_sae": rec.get("po_sae"),
+            "fecha_entrega_estimada": rec.get("fecha_entrega_estimada") or "", "cotizaciones_ref": _gpo_cot_refs_txt(rec),   # rev193
             "part_number": it.get("part_number"), "description": it.get("description"),
             "quantity": it.get("quantity"), "unit_price": it.get("unit_price")})
     po_save(year, ipo_records)
@@ -27149,7 +27191,8 @@ def _oc_correo_proveedor(po, para):
               f"<p>{_html.escape(df.get('razon_social') or 'Persico')} le envía la orden de compra <b>{_html.escape(rec['po_number'])}</b>"
               f"{(' (SAE ' + _html.escape(rec['po_sae']) + ')') if rec.get('po_sae') else ''}. Puede verla e imprimirla en el botón de abajo.</p>"
               + _n_items(["No. parte", "Descripción", "Cant.", "Precio unit.", "Importe"], filas)
-              + _n_tabla([("Subtotal", _n_money(rec.get("subtotal"), mon)), ("Total", _n_money(rec.get("total"), mon))])
+              + _n_tabla([("Subtotal", _n_money(rec.get("subtotal"), mon)), ("Total", _n_money(rec.get("total"), mon)),
+                          ("Entrega estimada", rec.get("fecha_entrega_estimada")), ("Cotización(es) de referencia", _gpo_cot_refs_txt(rec))])
               + (f"<p>Notas: {_html.escape(rec.get('notes'))}</p>" if rec.get("notes") else "")
               + "<p>Favor de confirmar de recibido y la fecha de entrega.</p>")
     ok, det = _correo_enviar_ya(para, f"Orden de compra {rec['po_number']} — {df.get('razon_social') or 'Persico'}",
@@ -27359,7 +27402,8 @@ def _n_gpo(d):
     filas = [(i.get("part_number"), i.get("description"), i.get("job"), i.get("quantity"), _n_money(i.get("unit_price"))) for i in rec.get("items") or []]
     notificar("orden_compra", f"Orden de compra {po} · {sup.get('nombre') or ''} · {_n_money(rec.get('total'), mon)}", "Orden de compra emitida",
               _n_tabla([("Orden", po), ("SAE", rec.get("po_sae")), ("Proveedor", sup.get("nombre")), ("Job", rec.get("job")),
-                        ("Subtotal", _n_money(rec.get("subtotal"), mon)), ("Total", _n_money(rec.get("total"), mon)), ("Emitió", _n_quien())])
+                        ("Subtotal", _n_money(rec.get("subtotal"), mon)), ("Total", _n_money(rec.get("total"), mon)),
+                        ("Entrega estimada", rec.get("fecha_entrega_estimada")), ("Cotización(es) de referencia", _gpo_cot_refs_txt(rec)), ("Emitió", _n_quien())])
               + _n_items(["No. parte", "Descripción", "Job", "Cant.", "Precio unit."], filas),
               {"url": f"{_notif_base_url()}/api/gpo/{po}/pdf", "texto": "Ver orden de compra"})
     b = request.get_json(silent=True) or {}
