@@ -9029,6 +9029,7 @@ async function reqManufSet(itemId, campo, valor){
   try{
     const r = await apiCall('PUT','/requisiciones/'+itemId,{[campo]:valor});
     if(r.error){ toast(r.error,'er'); }
+    else if(r.version){ _reqCambios.version = r.version; toast(`Nueva versión del BOM: v${r.version}`,'ok'); }   // rev191
     await reqRenderTab();
   }catch(e){ toast('Error: '+e,'er'); }
 }
@@ -9317,7 +9318,8 @@ async function reqManufGuardar(){
     const fallidos = new Set(errores.map(e=>e.id));
     Object.keys(_manufCambios).forEach(id=>{ if(!fallidos.has(id)) delete _manufCambios[id]; });
     if(errores.length) toast(`${r.guardados} pieza(s) guardadas; ${errores.length} con error: ` + errores.map(e=>`${e.part_number||e.id}: ${e.error}`).join(' · '), 'er', 12000);
-    else toast(`Cambios guardados ✓ (${r.guardados} pieza${r.guardados===1?'':'s'})`,'ok');
+    else toast(`Cambios guardados ✓ (${r.guardados} pieza${r.guardados===1?'':'s'})${(r.versiones||[]).length?` · nueva versión del BOM: v${r.versiones.join(', v')}`:''}`,'ok',6000);
+    if((r.versiones||[]).length) _reqCambios.version = Math.max(...r.versiones);   // rev191: mostrar la versión nueva
     await reqRenderTab();
   }catch(e){ toast('Error: '+e,'er'); reqManufBarra(); }
 }
@@ -9457,7 +9459,7 @@ const REQ_CAMBIO = {
   ausente:    {t:'Ya no viene',      fg:'#b91c1c', bg:'#fee2e2'},
   reaparece:  {t:'Reaparece',        fg:'#6d28d9', bg:'#ede9fe'},
 };
-const REQ_CAMPO = {quantity:'Cantidad', brand:'Marca', description:'Descripción', material:'Material', acabado:'Acabado', rev_plano:'REV'};
+const REQ_CAMPO = {quantity:'Cantidad', qty_normal:'Qty', qty_mirror:'Qty mirror', brand:'Marca', description:'Descripción', material:'Material', acabado:'Acabado', rev_plano:'REV'};
 function reqCargaSel(){ return reqCargas.find(c=>c.version===_reqCambios.version) || reqCargas[0] || null; }
 // Cambios de un renglón en la versión seleccionada → lista de acciones
 function reqCambiosItem(it, carga){
@@ -9487,7 +9489,7 @@ function reqCambiosPanelCompras(){
       <select onchange="_reqCambios.version=+this.value;_reqCambios.filtro='todos';reqRenderTable()" style="font-size:11px;padding:3px 6px">
         ${reqCargas.map(x=>`<option value="${x.version}" ${x.version===c.version?'selected':''}>v${x.version} · ${esc(fecha(x.fecha))} · ${esc(x.usuario||'')}</option>`).join('')}
       </select>
-      <span style="font-size:10.5px;color:var(--muted)" title="${esc(c.archivo||'')}">${esc(c.archivo||'')} · ${c.renglones_archivo||0} renglones en el archivo · ${r.iguales||0} sin cambio</span>
+      <span style="font-size:10.5px;color:var(--muted)" title="${esc(c.archivo||'')}">${c.origen==='edicion'?`✏️ Edición directa en el BOM · ${c.renglones_archivo||0} pieza(s) con cambio de cantidad`:`${esc(c.archivo||'')} · ${c.renglones_archivo||0} renglones en el archivo · ${r.iguales||0} sin cambio`}</span>
       <label style="margin-left:auto;font-size:11px;display:flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" ${F==='cambios'?'checked':''} onchange="_reqCambios.filtro=this.checked?'cambios':'todos';reqRenderTable()"> Solo renglones con cambios (${total})</label>
     </div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${['nuevo','modificado','revision','diferencia','ausente','reaparece'].map(k=>chip(k, r[k])).join('')}

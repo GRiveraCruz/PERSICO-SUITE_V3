@@ -14896,6 +14896,48 @@ def _req_actualizar_renglon(row, data):
             row.data[campo] = str(data[campo] or "").strip()[:2000]
     return None
 
+# ── rev191: cambio de cantidades directo en el BOM de Manufactura → nueva versión del BOM ──
+_REQ_QTY_CAMPOS = ("qty_normal", "qty_mirror", "quantity")
+
+def _req_qty(d):
+    return {k: float(d.get(k) or 0) for k in _REQ_QTY_CAMPOS}
+
+def _req_cambios_qty(antes, d):
+    """Cambios de cantidad entre el estado previo y el actual de un renglón (para la bitácora de versiones)."""
+    a, b = _req_qty(antes), _req_qty(d)
+    out = []
+    deriv = any(abs(a[k] - b[k]) > 1e-9 for k in ("qty_normal", "qty_mirror"))
+    for k in _REQ_QTY_CAMPOS:
+        if k == "quantity" and deriv: continue                      # quantity = normal + mirror: no se repite
+        if abs(a[k] - b[k]) > 1e-9:
+            out.append({"accion": "modificado", "part_number": d.get("part_number"), "description": d.get("description", ""),
+                        "campo": k, "de": a[k], "a": b[k]})
+    return out
+
+def _req_version_edicion(s, job, tipo, filas, user, ahora):
+    """filas: [(row, [cambios])]. Registra una versión nueva del BOM con origen «Edición directa en el BOM»
+    y marca cada renglón con los cambios de esa versión. Se llama dentro de la transacción, antes del commit."""
+    filas = [(r, c) for r, c in filas if c]
+    if not filas: return None
+    _pg_lock(s, f"req-carga:{job}:{tipo}")
+    version = (s.query(_orm.RequisicionCarga).filter(_orm.RequisicionCarga.job == job,
+                                                      _orm.RequisicionCarga.tipo == tipo).count()) + 1
+    cambios = []
+    for row, cs in filas:
+        d = row.data
+        for c in cs:
+            d.setdefault("cambios_carga", []).append({"version": version, "campo": c["campo"], "de": c["de"], "a": c["a"],
+                                                      "aplicado": True, "fecha": ahora, "usuario": user})
+        d.setdefault("cambios_cantidad", []).append({"de": "; ".join(f"{c['campo']} {c['de']:g}" for c in cs), "a": "; ".join(f"{c['campo']} {c['a']:g}" for c in cs),
+                                                     "fecha": ahora, "usuario": user, "origen": f"edición directa (v{version})"})
+        d["carga_version_edicion"] = version
+        _orm_flag_modified(row, "data")
+        cambios.extend(cs)
+    s.add(_orm.RequisicionCarga(job=job, tipo=tipo, version=version, data={
+        "version": version, "fecha": ahora, "usuario": user, "archivo": "Edición directa en el BOM", "origen": "edicion",
+        "renglones_archivo": len(filas), "resumen": {"modificado": len(filas)}, "cambios": cambios}))
+    return version
+
 @app.route("/api/requisiciones/<item_id>", methods=["PUT"])
 def api_requisiciones_update(item_id):
     if not can("create", "compras-requisicion"): return jsonify({"error": "Sin permiso"}), 403
@@ -14903,22 +14945,27 @@ def api_requisiciones_update(item_id):
         return jsonify({"error": "Este módulo requiere la base de datos — contacta a soporte."}), 400
     data = request.json or {}
     try:
-        s = _orm.get_session()
+        s = _sesion_propia()          # rev191: sesión propia — _req_bloqueo_cambio usa y cierra la compartida del hilo
         try:
-            row = s.query(_orm.RequisicionCompra).filter(_orm.RequisicionCompra.item_id == item_id).one_or_none()
+            row = s.query(_orm.RequisicionCompra).filter(_orm.RequisicionCompra.item_id == item_id).with_for_update().one_or_none()
             if not row:
                 return jsonify({"error": "Renglón no encontrado"}), 404
             _eb = _req_bloqueo_cambio(row, data)                        # rev151
             if _eb: return jsonify({"error": _eb, "bloqueado": True}), 423
+            antes = json.loads(json.dumps(row.data, default=str))
             err = _req_actualizar_renglon(row, data)
             if err: return jsonify({"error": err}), 400
-            row.data["updated_by"] = session.get("user", ""); row.data["updated_at"] = datetime.datetime.now().isoformat()
+            user, ahora = session.get("user", ""), datetime.datetime.now().isoformat()
+            row.data["updated_by"] = user; row.data["updated_at"] = ahora
             _orm_flag_modified(row, "data")
+            version = None
+            if row.tipo == "manufactura":                                # rev191
+                version = _req_version_edicion(s, row.job, row.tipo, [(row, _req_cambios_qty(antes, row.data))], user, ahora)
             s.commit()
             resultado = row.data
         finally:
             s.close()
-        return jsonify({"ok": True, "item": resultado})
+        return jsonify({"ok": True, "item": resultado, "version": version})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -14936,6 +14983,7 @@ def api_requisiciones_lote():
     user, ahora = session.get("user", ""), datetime.datetime.now().isoformat()
     s = _sesion_propia()
     guardados, errores = 0, []
+    por_bom, versiones = {}, []                                         # rev191
     try:
         for c in cambios:
             iid, campos = str(c.get("id") or ""), c.get("campos") or {}
@@ -14951,13 +14999,18 @@ def api_requisiciones_lote():
                 row.data = antes; errores.append({"id": iid, "part_number": antes.get("part_number"), "error": err}); continue
             row.data["updated_by"], row.data["updated_at"] = user, ahora
             _orm_flag_modified(row, "data"); guardados += 1
+            if row.tipo == "manufactura":                                # rev191: cantidades → versión nueva
+                cq = _req_cambios_qty(antes, row.data)
+                if cq: por_bom.setdefault((row.job, row.tipo), []).append((row, cq))
+        for (jb, tp), fl in por_bom.items():
+            versiones.append(_req_version_edicion(s, jb, tp, fl, user, ahora))
         s.commit()
     except Exception as e:
         s.rollback()
         return jsonify({"error": f"No se guardó nada: {e}"}), 500
     finally:
         s.close()
-    return jsonify({"ok": not errores, "guardados": guardados, "errores": errores})
+    return jsonify({"ok": not errores, "guardados": guardados, "errores": errores, "versiones": [v for v in versiones if v]})
 
 @app.route("/api/requisiciones/<item_id>", methods=["DELETE"])
 def api_requisiciones_delete(item_id):
