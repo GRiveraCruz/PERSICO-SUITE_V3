@@ -21784,6 +21784,7 @@ def api_create_salida():
                 "id": _doc_next_number("WO"),
                 "job": job, "solicitante": solicitante, "items": sal_items,
                 "status": "Pendiente", "fecha": now[:10], "created_at": now,
+                "created_by": session.get("user", ""),                     # rev189: para avisarle por correo
                 "surtido_at": None, "surtido_by": None,
             }
             records = salida_load(); records.append(rec); salida_save(records)
@@ -26932,11 +26933,30 @@ def _notif_base_url():
     try: return request.host_url.rstrip("/").replace("http://", "https://")
     except Exception: return ""
 
-def notificar(tipo, asunto, titulo, cuerpo_html, boton=None):
-    para = _notif_destinatarios(tipo)
+def _notif_correo_usuario(*nombres):
+    """rev189: correo del perfil de uno o más usuarios del ERP (por usuario o por nombre visible)."""
+    out = []
+    try:
+        users = users_load()
+        for n in nombres:
+            k = str(n or "").strip().lower()
+            if not k: continue
+            for u, info in users.items():
+                if k in (u.lower(), str(info.get("name") or info.get("nombre") or info.get("display_name") or "").strip().lower()):
+                    m = str(info.get("email") or "").strip()
+                    if _CORREO_RE.match(m): out.append(m)
+                    break
+    except Exception as e:
+        print(f"[NOTIF] correo usuario: {e}")
+    return out
+
+def notificar(tipo, asunto, titulo, cuerpo_html, boton=None, directos=None):
+    """directos: correos que reciben el aviso siempre (p. ej. quien generó la salida), además de los suscritos."""
+    directos = [m for m in (directos or []) if m]
+    para = list(dict.fromkeys(directos + _notif_destinatarios(tipo)))
     if not para: return
     if boton is None: boton = {"url": _notif_base_url() or None, "texto": "Abrir Persico Suite"}
-    pie = f"<p style='color:#888;font-size:11px;margin-top:18px'>Recibes este aviso porque tienes activada la notificación «{_html.escape(_NOTIF_NOMBRE.get(tipo, tipo))}» en tu perfil de Persico Suite.</p>"
+    pie = f"<p style='color:#888;font-size:11px;margin-top:18px'>Recibes este aviso porque tienes activada la notificación «{_html.escape(_NOTIF_NOMBRE.get(tipo, tipo))}» en tu perfil de Persico Suite, o porque el movimiento es tuyo.</p>"
     correo_enviar(para, asunto, _correo_html(titulo, cuerpo_html + pie, boton), origen="erp · " + tipo)
 
 def _n_tabla(filas):
@@ -27016,6 +27036,9 @@ def _notif_antes():
         if request.method == "PUT" and r == "/api/quotes/<int:row>":
             q = _load_quotes(); i = request.view_args["row"]
             g._notif_prev = q[i] if 0 <= i < len(q) else {}
+        elif request.method == "POST" and r == "/api/workflow/award":
+            q = _load_quotes(); i = int((request.get_json(silent=True) or {}).get("q_row", -1))
+            g._notif_prev = dict(q[i]) if 0 <= i < len(q) else {}
         elif request.method == "PUT" and r == "/api/personal/<int:row>":
             p = _load_personal(); i = request.view_args["row"]
             g._notif_prev = dict(p[i]) if 0 <= i < len(p) else {}
@@ -27060,6 +27083,27 @@ def _n_job(d):
               _n_tabla([("Job", d.get("job_number")), ("Cliente", d.get("customer")), ("Descripción", d.get("description")), ("PM", d.get("pm")),
                         ("Fecha de envío", d.get("ship_date")), ("Registró", _n_quien())]))
 
+def _n_award(d):
+    """rev189: el flujo «Registrar Venta» (/api/workflow/award) crea CPO, Jobs y PT/SV en una sola llamada."""
+    r = d.get("results") or {}
+    prev = getattr(g, "_notif_prev", {}) or {}
+    q = next((x for x in _load_quotes() if x.get("qnum") == r.get("quote")), {})
+    if q and not prev.get("awarded"): _n_ganada(q)
+    if r.get("cpo"):
+        yr = (request.get_json(silent=True) or {}).get("cpo", {}).get("year") or (request.get_json(silent=True) or {}).get("cpo_year") or CURRENT_YEAR
+        c = next((x for x in cpo_load(int(yr)) if x.get("id") == r["cpo"]), None)
+        if c: _n_cpo({"record": c})
+    for jn in r.get("jobs") or []:
+        try: m = read_meta(jn)
+        except Exception: m = {"job_number": jn}
+        _n_job(m)
+    ps = r.get("pt_sv") or {}
+    if ps.get("number"):
+        regs = pt_load() if ps.get("kind") == "pt" else sv_load()
+        k = "pt_number" if ps.get("kind") == "pt" else "sv_number"
+        x = next((y for y in regs if y.get(k) == ps["number"]), None)
+        if x: _n_pt({"record": x}, ps["kind"].upper())
+
 def _n_pt(d, tipo):
     x = d.get("record") or {}; num = x.get("pt_number") or x.get("sv_number")
     notificar("job_creado", f"Nuevo {tipo} {num} · {x.get('customer') or ''}", f"Nuevo {tipo}",
@@ -27074,13 +27118,15 @@ def _n_salida(d):
     x = d.get("record") or {}
     notificar("salida_generada", f"Salida de material {x.get('id')} · Job {x.get('job')} · {len(x.get('items') or [])} partida(s)", "Salida de material por surtir",
               _n_tabla([("Salida", x.get("id")), ("Job", x.get("job")), ("Solicitante", x.get("solicitante")), ("Fecha", x.get("fecha")), ("Generó", _n_quien())]) + _n_salida_tabla(x),
-              {"url": f"{_notif_base_url()}/api/salida/{x.get('id')}/pdf", "texto": "Ver salida (PDF)"})
+              {"url": f"{_notif_base_url()}/api/salida/{x.get('id')}/pdf", "texto": "Ver salida (PDF)"},
+              directos=_notif_correo_usuario(x.get("created_by") or _n_quien()))
 
 def _n_surtida(d):
     x = d.get("record") or {}
     notificar("salida_surtida", f"Salida surtida {x.get('id')} · Job {x.get('job')}", "Salida de material surtida",
               _n_tabla([("Salida", x.get("id")), ("Job", x.get("job")), ("Solicitante", x.get("solicitante")), ("Surtió", x.get("surtido_by") or _n_quien()),
-                        ("Fecha", str(x.get("surtido_at") or "")[:16].replace("T", " "))]) + _n_salida_tabla(x))
+                        ("Fecha", str(x.get("surtido_at") or "")[:16].replace("T", " "))]) + _n_salida_tabla(x),
+              directos=_notif_correo_usuario(x.get("created_by") or x.get("solicitante")))   # salidas anteriores: por solicitante
 
 def _n_cobro(d):
     o = d.get("orden") or {}; h = o.get("hito") or {}
@@ -27123,6 +27169,38 @@ def _n_req(d):
               _n_tabla([("Job", job), ("BOM", nombre), ("Versión", d.get("version")), ("Renglones nuevos", d.get("agregados") or d.get("imported")),
                         ("Cambios", det), ("Archivo", (request.files.get("file").filename if request.files.get("file") else None)), ("Subió", _n_quien())]))
 
+def _n_req_planos(d):
+    """rev189: BOM de Manufactura armado con planos PDF (/api/requisiciones/planos)."""
+    ok = [x for x in d.get("resultados") or [] if not x.get("error")]
+    if not ok: return
+    job = request.form.get("job")
+    nuevas = sum(1 for x in ok if x.get("nuevo")); revs = len(ok) - nuevas
+    filas = [(x.get("id"), x.get("revision"), "Nueva" if x.get("nuevo") else ("Reemplazo" if x.get("reemplazo") else "Nueva revisión"),
+              x.get("tipo"), x.get("material"), x.get("acabado")) for x in ok]
+    notificar("requisicion_carga", f"Requisición Manufactura · Job {job} · {len(ok)} plano(s)",
+              "Requisición de manufactura subida" if not revs else "Requisición de manufactura actualizada",
+              _n_tabla([("Job", job), ("BOM", "Manufactura"), ("Piezas nuevas", nuevas or None), ("Revisiones / reemplazos", revs or None), ("Subió", _n_quien())])
+              + _n_items(["DETAIL#", "Rev.", "Movimiento", "Tipo", "Material", "Acabado"], filas))
+
+def _n_req_lote(d):
+    """rev189: «Guardar cambios» de la tabla de Manufactura (/api/requisiciones/lote)."""
+    if not d.get("guardados") or not (_orm and _orm.DB_ENABLED): return
+    ids = [str(c.get("id")) for c in ((request.get_json(silent=True) or {}).get("cambios") or []) if c.get("id")]
+    err = {str(e.get("id")) for e in d.get("errores") or []}
+    ids = [i for i in ids if i not in err]
+    s_ = _sesion_propia()
+    try:
+        rows = s_.query(_orm.RequisicionCompra).filter(_orm.RequisicionCompra.item_id.in_(ids)).all() if ids else []
+        datos = [(r.job, r.tipo, r.data.get("part_number"), r.data.get("description") or r.data.get("tipo"), r.data.get("quantity") or r.data.get("qty_normal")) for r in rows]
+    finally:
+        s_.close()
+    _NB = {"electrico": "Eléctrico", "mecanico": "Mecánico", "componentes_mayores": "Componentes mayores", "manufactura": "Manufactura", "servicios_especializados": "Servicios especializados"}
+    for (job, tipo) in dict.fromkeys((x[0], x[1]) for x in datos):
+        fl = [x for x in datos if x[0] == job and x[1] == tipo]
+        notificar("requisicion_carga", f"Requisición {_NB.get(tipo, tipo)} actualizada · Job {job} · {len(fl)} renglón(es)", "Requisición de compra actualizada",
+                  _n_tabla([("Job", job), ("BOM", _NB.get(tipo, tipo)), ("Renglones modificados", len(fl)), ("Guardó", _n_quien())])
+                  + _n_items(["No. parte / DETAIL#", "Descripción", "Cantidad"], [(x[2], x[3], x[4]) for x in fl[:200]]))
+
 def _n_gpo(d):
     po = d.get("po_number")
     if not po: return
@@ -27158,12 +27236,15 @@ _NOTIF_RUTAS = {
     "/api/pt": lambda d: _n_pt(d, "PT") if request.method == "POST" else None,
     "/api/sv": lambda d: _n_pt(d, "SV") if request.method == "POST" else None,
     "/api/salida": lambda d: _n_salida(d) if request.method == "POST" else None,
+    "/api/workflow/award": lambda d: _n_award(d) if d.get("ok") else None,
     "/api/salida/<sal_id>/surtir": lambda d: _n_surtida(d),
     "/api/ordenes-cobro": lambda d: _n_cobro(d) if request.method == "POST" else None,
     "/api/personal": lambda d: _n_personal(d) if request.method == "POST" and d.get("nombre") else None,
     "/api/personal/<int:row>": lambda d: _n_personal(d, getattr(g, "_notif_prev", {}) or {}) if request.method == "PUT" else None,
     "/api/ordenes-produccion": lambda d: _n_op(d) if request.method == "POST" else None,
     "/api/requisiciones/upload": lambda d: _n_req(d),
+    "/api/requisiciones/planos": lambda d: _n_req_planos(d),
+    "/api/requisiciones/lote": lambda d: _n_req_lote(d),
     "/api/gpo": lambda d: _n_gpo(d) if request.method == "POST" else None,
 }
 

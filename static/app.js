@@ -22321,7 +22321,8 @@ function adminNotifHTML(uname, info){
       <button class="btn-reload" style="font-size:11px" onclick="adminGuardarNotif('${u}')">Guardar</button></div>
     <div style="font-size:11px;font-weight:700;margin:8px 0 4px">Avisos por correo que recibe${_notifTipos && !_notifTipos.correo_configurado?' <span style="color:var(--amber);font-weight:400">· el correo del servidor aún no está configurado (Config ▸ Correo)</span>':''}</div>
     <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:3px 14px">${tipos.map(t=>`<label style="font-size:11.5px;display:flex;gap:6px;align-items:center;cursor:pointer">
-      <input type="checkbox" class="admin-notif-${u}" value="${t.clave}" ${sel.has(t.clave)?'checked':''} onchange="adminGuardarNotif('${u}')">${esc(t.nombre)}</label>`).join('')}</div></div>`;
+      <input type="checkbox" class="admin-notif-${u}" value="${t.clave}" ${sel.has(t.clave)?'checked':''} onchange="adminGuardarNotif('${u}')">${esc(t.nombre)}</label>`).join('')}</div>
+    <div style="font-size:10.5px;color:var(--muted);margin-top:6px">Sin marcar nada, el usuario recibe siempre sus propias salidas de material: al generarlas y cuando se surten.</div></div>`;
 }
 async function adminGuardarNotif(uname){
   const email = (document.getElementById('admin-mail-'+uname)?.value||'').trim();
