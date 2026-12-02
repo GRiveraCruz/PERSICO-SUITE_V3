@@ -26642,7 +26642,7 @@ def fp_cancelar(sid):
 def fp_registro_csv():
     import csv, io as _io
     buf = _io.StringIO(); w = csv.writer(buf)
-    w.writerow(["Folio", "Fecha", "Job", "Cliente", "Proveedor", "Folio cotización", "Concepto", "Monto", "Moneda", "Monto USD", "Estatus",
+    w.writerow(["Folio", "Fecha", "Job", "Cliente", "Proveedor", "Folio oferta", "Concepto", "Monto", "Moneda", "Monto USD", "Estatus",
                 "Solicitó", "Firmantes", "Cierre", "Archivo", "SHA-256"])
     for s in (_fp_get("solicitudes", []) or []):
         if not _fp_visible(s, g.fp): continue
@@ -26685,7 +26685,7 @@ def fp_hoja(sid):
     {f"<div style='color:#64748b;margin-top:6px'>Cancelada por {e(canc['usuario'])} el {e(canc['fecha'].replace('T', ' '))}: {e(canc.get('detalle') or '')}</div>" if canc else ''}
     <h2>Datos de la solicitud</h2><div class="grid">
       <div><b>Job</b>{e(s['job'])} · {e(s.get('cliente') or '')}</div><div><b>Proveedor</b>{e(s.get('proveedor') or '—')}</div>
-      <div><b>Folio cotización</b>{e(s.get('folio_cotizacion') or '—')}</div><div><b>Concepto</b>{e(s.get('concepto') or '—')}</div>
+      <div><b>Folio de la oferta</b>{e(s.get('folio_cotizacion') or '—')}</div><div><b>Concepto</b>{e(s.get('concepto') or '—')}</div>
       <div><b>Valor</b>{m(s['monto'])} {e(s['moneda'])}{f" (TC {s['tipo_cambio']:.4f} = {m(s['monto_usd'])} USD)" if s['moneda'] == 'MXN' else ''}</div>
       <div><b>Solicitó</b>{e(s.get('creado_por_nombre') or s['creado_por'])} · {e(s['creado'].replace('T', ' '))}</div>
       <div style="grid-column:1/3"><b>Documento</b>{e(s['archivo']['nombre'])} · SHA-256 <span style="font-family:monospace;font-size:9px">{s['archivo']['sha256']}</span></div></div>

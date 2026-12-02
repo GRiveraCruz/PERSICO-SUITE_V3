@@ -136,23 +136,24 @@ async function ir(v){ VISTA=v; pintarNav(); ({pendientes:vPendientes, nueva:vNue
 function filaSol(s){
   const firm = s.firmantes.map(f=>`<span class="chip ${f.decision==='Autorizada'?'ok':f.decision==='Rechazada'?'no':''}" title="${esc(f.decision||'Pendiente')}">${f.decision==='Autorizada'?'✓':f.decision==='Rechazada'?'✕':'○'} ${esc(f.nombre)}</span>`).join('');
   return `<tr class="click" onclick="verSol('${s.id}')"><td class="mono">${esc(s.id)}</td><td>${fdt(s.creado).slice(0,10)}</td><td class="mono">${esc(s.job)}<div class="sub" style="font-size:11px">${esc(s.cliente||'')}</div></td>
-    <td>${esc(s.proveedor||'')}<div class="sub" style="font-size:11px">${esc(s.concepto||s.folio_cotizacion||'')}</div></td>
+    <td class="mono">${esc(s.folio_cotizacion||'—')}</td>
+    <td>${esc(s.proveedor||'')}<div class="sub" style="font-size:11px">${esc(s.concepto||'')}</div></td>
     <td class="r">${usd(s.monto)} <span class="sub" style="font-size:11px">${s.moneda}</span>${s.moneda==='MXN'?`<div class="sub" style="font-size:11px">${usd(s.monto_usd)} USD</div>`:''}</td>
     <td>${firm}</td><td><span class="st st-${s.estatus}">${s.estatus}</span>${s.mi_turno?'<div style="font-size:11px;color:var(--red);font-weight:700;margin-top:2px">Tu firma</div>':''}</td></tr>`;
 }
-const CAB = '<tr><th>Folio</th><th>Fecha</th><th>Job</th><th>Proveedor / concepto</th><th class="r">Valor</th><th>Firmantes</th><th>Estatus</th></tr>';
+const CAB = '<tr><th>Folio</th><th>Fecha</th><th>Job</th><th>Folio oferta</th><th>Proveedor / concepto</th><th class="r">Valor</th><th>Firmantes</th><th>Estatus</th></tr>';
 
 function vPendientes(){
   const L = SOLS.filter(s=>s.mi_turno);
   $('#main').innerHTML = `<div class="card"><h2>Solicitudes por firmar</h2><div class="sub">Abre una solicitud para revisar la cotización y el balance del Job, y autorízala o recházala con tu contraseña.</div>
-    <table style="margin-top:12px">${CAB}${L.map(filaSol).join('') || '<tr><td colspan="7" class="vac">No tienes solicitudes pendientes de firma. 👍</td></tr>'}</table></div>`;
+    <table style="margin-top:12px">${CAB}${L.map(filaSol).join('') || '<tr><td colspan="8" class="vac">No tienes solicitudes pendientes de firma. 👍</td></tr>'}</table></div>`;
 }
 
 function vRegistro(){
   $('#main').innerHTML = `<div class="card"><div class="fila" style="justify-content:space-between;flex-wrap:wrap;gap:10px"><div><h2>Registro de cotizaciones</h2>
       <div class="sub">${YO.rol==='Administrador'?'Todas las cotizaciones subidas al portal.':'Las cotizaciones que subiste o en las que eres firmante.'}</div></div>
       <a class="btn" href="/firmas/api/registro.csv" style="text-decoration:none;color:inherit">⬇ Exportar CSV</a></div>
-    <div class="grid3" style="margin-top:8px"><div><label>Buscar</label><input id="rq" placeholder="Folio, Job, proveedor, concepto…" oninput="filtrarReg()"></div>
+    <div class="grid3" style="margin-top:8px"><div><label>Buscar</label><input id="rq" placeholder="Folio, folio de oferta, Job, proveedor, concepto…" oninput="filtrarReg()"></div>
       <div><label>Estatus</label><select id="rs" onchange="filtrarReg()"><option value="">Todos</option><option>Pendiente</option><option>Autorizada</option><option>Rechazada</option><option>Cancelada</option></select></div>
       <div><label>Job</label><select id="rj" onchange="filtrarReg()"><option value="">Todos</option>${[...new Set(SOLS.map(s=>s.job))].sort().map(j=>`<option>${esc(j)}</option>`).join('')}</select></div></div>
     <table style="margin-top:12px">${CAB}<tbody id="rtb"></tbody></table><div class="sub" id="rtot" style="margin-top:8px"></div></div>`;
@@ -161,7 +162,7 @@ function vRegistro(){
 function filtrarReg(){
   const q = ($('#rq').value||'').toLowerCase(), st = $('#rs').value, jb = $('#rj').value;
   const L = SOLS.filter(s=>(!st||s.estatus===st) && (!jb||s.job===jb) && (!q || [s.id,s.job,s.cliente,s.proveedor,s.concepto,s.folio_cotizacion,s.creado_por_nombre].join(' ').toLowerCase().includes(q)));
-  $('#rtb').innerHTML = L.map(filaSol).join('') || '<tr><td colspan="7" class="vac">Sin cotizaciones.</td></tr>';
+  $('#rtb').innerHTML = L.map(filaSol).join('') || '<tr><td colspan="8" class="vac">Sin cotizaciones.</td></tr>';
   $('#rtot').textContent = `${L.length} cotización(es) · ${usd(L.reduce((a,s)=>a+(+s.monto_usd||0),0))} USD · autorizadas: ${usd(L.filter(s=>s.estatus==='Autorizada').reduce((a,s)=>a+(+s.monto_usd||0),0))} USD`;
 }
 
@@ -195,7 +196,7 @@ async function vNueva(){
   NV = {ajustes:[], bal:null, tc:null};
   $('#main').innerHTML = `<div class="card"><h2>Nueva solicitud de firma</h2><div class="sub">1 · Documento → 2 · Job → 3 · Valor y ajustes → 4 · Firmantes → Enviar</div></div>
    <div class="card"><b>1 · Cotización</b><label>Archivo (PDF, Word, Excel o imagen · máx. 15 MB)</label><input type="file" id="nf" accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg">
-     <div class="grid3"><div><label>Proveedor</label><input id="npr"></div><div><label>Folio de la cotización</label><input id="nfo"></div><div><label>Concepto</label><input id="nco" placeholder="Ej. Maquinado de placas"></div></div></div>
+     <div class="grid3"><div><label>Proveedor</label><input id="npr"></div><div><label>Folio de la oferta</label><input id="nfo"></div><div><label>Concepto</label><input id="nco" placeholder="Ej. Maquinado de placas"></div></div></div>
    <div class="card"><b>2 · Job (WIP)</b><label>Job</label><select id="nj" onchange="nvJob()"><option value="">Cargando…</option></select><div id="nbal" class="sub" style="margin-top:8px">Selecciona el Job para ver su resultado comercial (Target Compras).</div></div>
    <div class="card"><b>3 · Valor de la cotización</b>
      <div class="grid3"><div><label>Valor (subtotal sin IVA)</label><input id="nm" type="number" min="0" step="0.01" oninput="nvImpacto()"></div>
@@ -271,7 +272,7 @@ async function verSol(id){
     <div class="sub">Solicitó ${esc(s.creado_por_nombre||s.creado_por)} · ${fdt(s.creado)}</div>
     <div class="grid2" style="margin-top:12px">
       <div><label>Job</label><b class="mono">${esc(s.job)}</b> · ${esc(s.cliente||'')}<div class="sub">${esc(s.job_descripcion||'')}</div>
-        <label>Proveedor · folio</label>${esc(s.proveedor||'—')} · ${esc(s.folio_cotizacion||'—')}
+        <label>Proveedor · folio de la oferta</label>${esc(s.proveedor||'—')} · ${esc(s.folio_cotizacion||'—')}
         <label>Concepto</label>${esc(s.concepto||'—')}
         <label>Valor</label><b style="font-size:20px">${usd(s.monto)} ${s.moneda}</b>${s.moneda==='MXN'?` <span class="sub">TC ${Number(s.tipo_cambio).toFixed(4)} = ${usd(s.monto_usd)} USD</span>`:''}
         ${s.notas?`<label>Notas</label><div style="white-space:pre-wrap">${esc(s.notas)}</div>`:''}</div>
