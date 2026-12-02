@@ -32,7 +32,7 @@ td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:middle} tr
 .st-Pendiente{background:#fef3c7;color:var(--amber)} .st-Autorizada{background:#dcfce7;color:var(--green)} .st-Rechazada{background:#fee2e2;color:var(--red)} .st-Cancelada{background:#f1f5f9;color:#64748b}
 .chip{display:inline-block;font-size:11px;padding:1px 7px;border-radius:6px;margin:1px 2px 1px 0;background:#f1f5f9}
 .chip.ok{background:#dcfce7;color:var(--green)} .chip.no{background:#fee2e2;color:var(--red)}
-.bal{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:10px} .bal div{border:1px solid var(--line);border-radius:10px;padding:10px}
+.bal{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:10px} .bal>div{border:1px solid var(--line);border-radius:10px;padding:10px}
 .bal small{display:block;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em} .bal b{font-size:17px}
 .impacto{margin-top:10px;padding:12px;border-radius:10px;display:flex;gap:20px;flex-wrap:wrap;align-items:center}
 .login{max-width:380px;margin:9vh auto;background:#fff;border:1px solid var(--line);border-radius:14px;padding:28px}
@@ -168,21 +168,25 @@ function filtrarReg(){
 // ── Balance comercial ──
 function balanceHTML(b, montoUsd){
   if(!b || b.error) return `<div class="sub" style="color:var(--red)">${esc((b&&b.error)||'Sin balance')}</div>`;
-  const ro = b.resultado_operativo, base = b.base, des = (ro!=null && montoUsd) ? ro - montoUsd : null;
-  const pct = (v)=> base ? (v/base*100).toFixed(1)+'%' : '';
-  const p = b.portal||{};
-  return `<div class="bal">
-      <div><small>Venta (CPO)</small><b>${usd(b.revenue)}</b></div><div><small>Base (presupuesto)</small><b>${usd(base)}</b></div>
-      <div><small>Ejercido (MO + compras + servicios − recup.)</small><b>${usd((b.amount_wh||0)+(b.purchasing_total||0)+(b.svc_total||0)-(b.recovery_total||0))}</b></div>
-      <div><small>Resultado operativo</small><b style="color:${(ro||0)<0?'var(--red)':'var(--green)'}">${usd(ro)}</b> <span class="sub">${b.resultado_pct!=null?b.resultado_pct+'%':''}</span></div></div>
-    <div class="sub" style="margin-top:6px;font-size:12px">Mano de obra ${usd(b.amount_wh)} · Compras ${usd(b.purchasing_total)} · Servicios ${usd(b.svc_total)} · Recuperaciones ${usd(b.recovery_total)} · Reasignaciones (ahorro) ${usd(b.reassign_total)}
-      ${p.n_pendientes||p.n_autorizadas?`<br>En este portal: ${p.n_autorizadas||0} autorizada(s) por ${usd(p.autorizadas_usd)} · ${p.n_pendientes||0} pendiente(s) por ${usd(p.pendientes_usd)} (pueden no estar aún en compras)`:''}
-      · <i>al ${fdt(b.fecha)}</i></div>
+  const t = b.target_compras, ah = b.ahorro, des = (ah!=null && montoUsd) ? ah - montoUsd : null;
+  const pct = v => t ? (v/t*100).toFixed(1)+'%' : '';
+  const p = b.portal||{}, col = ['#2569a0','#d97706','#7c3aed','#0d9488'];
+  const rub = b.rubros||[], tot = rub.reduce((a,r)=>a+(+r.disponible||0),0);
+  if(t==null) return `<div style="margin-top:8px;padding:10px;border-radius:10px;background:#fef3c7;color:var(--amber)">⚠ El Job no tiene Target Compras en Configurar Proyecto ▸ Presupuesto. Compras registradas: <b>${usd(b.compras)}</b> (${b.n_oc||0} OC).</div>`;
+  return `<div class="bal" style="grid-template-columns:repeat(3,1fr)">
+      <div style="background:#e8f0f8"><small>Target compras</small><b>${usd(t)}</b>${b.ptsv?`<div class="sub" style="font-size:11px">${esc(b.ptsv)}</div>`:''}</div>
+      <div><small>Purchase orders</small><b>${usd(b.compras)}</b><div class="sub" style="font-size:11px">${b.n_oc||0} OC(s)</div></div>
+      <div style="background:${(ah||0)<0?'#fee2e2':'#ecfdf5'}"><small>Ahorro comercial</small><b style="color:${(ah||0)<0?'var(--red)':'var(--green)'}">${usd(ah)}</b>
+        <div class="sub" style="font-size:11px">${(ah||0)<0?'▼ Excedió el target':'▲ Dentro del target'}${b.ahorro_pct!=null?' · '+b.ahorro_pct+'%':''}</div></div></div>
+    ${tot?`<div style="margin-top:10px"><div class="sub" style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--red)">Composición del target compras</div>
+      <div style="display:flex;height:10px;border-radius:5px;overflow:hidden;margin:6px 0">${rub.map((r,i)=>r.disponible?`<div title="${esc(r.rubro)}" style="width:${r.disponible/tot*100}%;background:${col[i]}"></div>`:'').join('')}</div>
+      <table style="font-size:13px">${rub.map((r,i)=>`<tr><td style="padding:4px 6px"><span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${col[i]};margin-right:6px"></span>${esc(r.rubro)}</td>
+        <td class="r mono" style="padding:4px 6px">${usd(r.disponible)}</td><td class="r sub" style="padding:4px 6px">${Math.round((r.disponible||0)/tot*100)} %</td></tr>`).join('')}</table></div>`:''}
+    <div class="sub" style="margin-top:6px;font-size:12px">${p.n_pendientes||p.n_autorizadas?`En este portal: ${p.n_autorizadas||0} autorizada(s) por ${usd(p.autorizadas_usd)} · ${p.n_pendientes||0} pendiente(s) por ${usd(p.pendientes_usd)} (pueden no estar aún en compras) · `:''}<i>al ${fdt(b.fecha)}</i></div>
     ${montoUsd ? `<div class="impacto" style="background:${des<0?'#fee2e2':'#ecfdf5'}">
-      <div><small class="sub">Esta cotización</small><br><b>${usd(montoUsd)} USD</b></div>
-      <div style="font-size:20px">→</div>
-      <div><small class="sub">Resultado operativo después</small><br><b style="font-size:18px;color:${des<0?'var(--red)':'var(--green)'}">${usd(des)}</b> <span class="sub">${des!=null?pct(des):''}</span></div>
-      ${des<0?'<div style="color:var(--red);font-weight:700">⚠ El Job quedaría en pérdida operativa</div>':''}</div>` : ''}`;
+      <div><small class="sub">Esta cotización</small><br><b>${usd(montoUsd)} USD</b></div><div style="font-size:20px">→</div>
+      <div><small class="sub">Ahorro comercial después</small><br><b style="font-size:18px;color:${des<0?'var(--red)':'var(--green)'}">${usd(des)}</b> <span class="sub">${des!=null?pct(des):''}</span></div>
+      ${des<0?'<div style="color:var(--red);font-weight:700">⚠ Las compras excederían el Target Compras</div>':''}</div>` : ''}`;
 }
 
 // ── Nueva solicitud ──
@@ -192,7 +196,7 @@ async function vNueva(){
   $('#main').innerHTML = `<div class="card"><h2>Nueva solicitud de firma</h2><div class="sub">1 · Documento → 2 · Job → 3 · Valor y ajustes → 4 · Firmantes → Enviar</div></div>
    <div class="card"><b>1 · Cotización</b><label>Archivo (PDF, Word, Excel o imagen · máx. 15 MB)</label><input type="file" id="nf" accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg">
      <div class="grid3"><div><label>Proveedor</label><input id="npr"></div><div><label>Folio de la cotización</label><input id="nfo"></div><div><label>Concepto</label><input id="nco" placeholder="Ej. Maquinado de placas"></div></div></div>
-   <div class="card"><b>2 · Job (WIP)</b><label>Job</label><select id="nj" onchange="nvJob()"><option value="">Cargando…</option></select><div id="nbal" class="sub" style="margin-top:8px">Selecciona el Job para ver su balance comercial.</div></div>
+   <div class="card"><b>2 · Job (WIP)</b><label>Job</label><select id="nj" onchange="nvJob()"><option value="">Cargando…</option></select><div id="nbal" class="sub" style="margin-top:8px">Selecciona el Job para ver su resultado comercial (Target Compras).</div></div>
    <div class="card"><b>3 · Valor de la cotización</b>
      <div class="grid3"><div><label>Valor (subtotal sin IVA)</label><input id="nm" type="number" min="0" step="0.01" oninput="nvImpacto()"></div>
        <div><label>Moneda</label><select id="nmo" onchange="nvImpacto()"><option>USD</option><option>MXN</option></select></div>
@@ -212,7 +216,7 @@ async function vNueva(){
 }
 async function nvJob(){
   const j = $('#nj').value; NV.bal = null;
-  if(!j){ $('#nbal').innerHTML = 'Selecciona el Job para ver su balance comercial.'; return; }
+  if(!j){ $('#nbal').innerHTML = 'Selecciona el Job para ver su resultado comercial (Target Compras).'; return; }
   $('#nbal').textContent = 'Calculando balance…';
   NV.bal = await api('GET','/balance/'+encodeURIComponent(j)); nvImpacto();
 }
@@ -275,8 +279,8 @@ async function verSol(id){
         ${esPdf?`<iframe src="${url}" style="width:100%;height:320px;border:1px solid var(--line);border-radius:8px;margin-top:6px"></iframe>`:esImg?`<img src="${url}" style="max-width:100%;max-height:320px;margin-top:6px;border-radius:8px">`:''}</div></div>
     ${(s.ajustes||[]).length?`<label>Ajustes a la cotización</label><table><tr><th>Acción</th><th>Ítem</th><th class="r">Cant. actual</th><th class="r">Cant. nueva</th><th>Nota</th></tr>
       ${s.ajustes.map(a=>`<tr><td><b>${esc(a.accion_txt)}</b></td><td>${esc(a.item)}</td><td class="r">${esc(a.cantidad_actual??'')}</td><td class="r">${esc(a.cantidad_nueva??'')}</td><td>${esc(a.nota)}</td></tr>`).join('')}</table>`:''}
-    <label>Balance comercial del Job al crear la solicitud</label>${balanceHTML(s.balance, s.monto_usd)}
-    <div id="balvivo" style="margin-top:6px"><button class="btn" style="font-size:12px;padding:5px 10px" onclick="balVivo('${esc(s.job)}', ${s.monto_usd})">↻ Ver balance actualizado</button></div>
+    <label>Resultado comercial del Job al crear la solicitud</label>${balanceHTML(s.balance, s.monto_usd)}
+    <div id="balvivo" style="margin-top:6px"><button class="btn" style="font-size:12px;padding:5px 10px" onclick="balVivo('${esc(s.job)}', ${s.monto_usd})">↻ Ver resultado actualizado</button></div>
     <label>Firmas</label><table><tr><th>Firmante</th><th>Decisión</th><th>Fecha</th><th>Nota</th><th>Firma electrónica</th></tr>${firm}</table>
     ${s.mi_turno?`<div class="firmabox"><b style="font-size:15px">✍ Tu firma</b><div class="sub">Confirma con tu contraseña. Para rechazar, la nota con la causa es obligatoria.</div>
       <label>Nota (obligatoria si rechazas)</label><textarea id="fnota" rows="2"></textarea>
@@ -288,7 +292,7 @@ async function verSol(id){
     <details style="margin-top:12px"><summary class="sub" style="cursor:pointer">Bitácora</summary>${(s.bitacora||[]).map(b=>`<div class="sub" style="font-size:12px">${fdt(b.fecha)} · ${esc(b.usuario)} · <b>${esc(b.evento)}</b> ${esc(b.detalle||'')}</div>`).join('')}</details>
     ${s.puede_cancelar?`<div style="margin-top:14px;text-align:right"><button class="btn btn-no" onclick="cancelarSol('${id}')">Cancelar solicitud</button></div>`:''}`);
 }
-async function balVivo(job, monto){ $('#balvivo').textContent = 'Calculando…'; const b = await api('GET','/balance/'+encodeURIComponent(job)); $('#balvivo').innerHTML = '<div class="sub"><b>Balance actualizado</b></div>' + balanceHTML(b, monto); }
+async function balVivo(job, monto){ $('#balvivo').textContent = 'Calculando…'; const b = await api('GET','/balance/'+encodeURIComponent(job)); $('#balvivo').innerHTML = '<div class="sub"><b>Resultado actualizado</b></div>' + balanceHTML(b, monto); }
 async function firmar(id, dec){
   const nota = $('#fnota').value.trim(), pw = $('#fpw').value;
   if(dec==='Rechazada' && nota.length<5){ $('#ferr').textContent = 'Escribe la causa del rechazo'; return; }

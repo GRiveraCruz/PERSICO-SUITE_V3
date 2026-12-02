@@ -26413,19 +26413,41 @@ def fp_jobs():
     return jsonify({"jobs": [{"job": j["job_number"], "cliente": j.get("customer", ""), "descripcion": j.get("description", ""), "pm": j.get("pm", "")}
                              for j in sorted(jobs, key=lambda x: x["job_number"])]})
 
+FP_RUBROS = [("est_material_mecanico", "Material mecánico"), ("est_material_electrico", "Material eléctrico"),
+             ("est_major_items", "Componentes mayores"), ("est_servicios_externos", "Servicios externos")]
+FP_BAL_KEYS = ("job", "ptsv", "target_compras", "compras", "n_oc", "ahorro", "ahorro_pct", "rubros", "portal", "fecha")
+
 def _fp_balance(job):
-    """Resultado comercial del Job: misma fórmula que el Job Report (vida del Job) + cotizaciones del portal."""
+    """rev184: resultado COMERCIAL del Job (sin venta/CPO): Target Compras de Configurar Proyecto ▸ Presupuesto,
+    compras (Purchase Orders, vida del Job), ahorro comercial y composición del target por rubro."""
     j = next((x for x in scan_jobs() if x["job_number"].upper() == str(job or "").upper()), None)
     if not j: return None
-    jc = _cfg_por_job().get(j["job_number"].upper(), {})
-    row, _y = _dash_job_row(j, jc, None, datetime.date.today().isoformat(), con_revenue=True)
-    sols = [s for s in (_fp_get("solicitudes", []) or []) if s.get("job", "").upper() == j["job_number"].upper()]
-    row["portal"] = {"autorizadas_usd": round(sum(float(s.get("monto_usd") or 0) for s in sols if s.get("estatus") == "Autorizada"), 2),
-                     "pendientes_usd": round(sum(float(s.get("monto_usd") or 0) for s in sols if s.get("estatus") == "Pendiente"), 2),
-                     "n_autorizadas": sum(1 for s in sols if s.get("estatus") == "Autorizada"),
-                     "n_pendientes": sum(1 for s in sols if s.get("estatus") == "Pendiente")}
-    row["fecha"] = _fp_ahora()
-    return row
+    jn = j["job_number"]; jc, ptsv = {}, ""
+    for cfg in projcfg_load():
+        for x in cfg.get("jobs") or []:
+            if (x.get("job_number") or "").strip().upper() == jn.upper() and x.get("target_compras") not in (None, ""):
+                jc, ptsv = x, cfg.get("ptsv") or ""; break
+        if jc: break
+    tc = float(jc["target_compras"]) if jc.get("target_compras") not in (None, "") else None
+    try:
+        d = _build_report_data_vida(jn, anio_inicio=int(_year_of(j) or CURRENT_YEAR))
+        compras, n_oc = round(float(d.get("purchasing_total") or 0), 2), len(d.get("po_items") or [])
+    except Exception as e:
+        print(f"[FIRMAS] compras {jn}: {e}"); compras, n_oc = 0.0, 0
+    sols = [x for x in (_fp_get("solicitudes", []) or []) if x.get("job", "").upper() == jn.upper()]
+    return {"job": jn, "ptsv": ptsv, "target_compras": tc, "compras": compras, "n_oc": n_oc,
+            "ahorro": round(tc - compras, 2) if tc is not None else None,
+            "ahorro_pct": round((tc - compras) / tc * 100, 1) if tc else None,
+            "rubros": [{"rubro": n, "disponible": round(float(jc.get(k) or 0), 2)} for k, n in FP_RUBROS] if jc else [],
+            "portal": {"autorizadas_usd": round(sum(float(x.get("monto_usd") or 0) for x in sols if x.get("estatus") == "Autorizada"), 2),
+                       "pendientes_usd": round(sum(float(x.get("monto_usd") or 0) for x in sols if x.get("estatus") == "Pendiente"), 2),
+                       "n_autorizadas": sum(1 for x in sols if x.get("estatus") == "Autorizada"),
+                       "n_pendientes": sum(1 for x in sols if x.get("estatus") == "Pendiente")},
+            "fecha": _fp_ahora()}
+
+def _fp_bal_publico(b):
+    """Solo datos comerciales (las solicitudes anteriores a rev184 guardaban también venta y resultado operativo)."""
+    return {k: (b or {}).get(k) for k in FP_BAL_KEYS}
 
 @app.route("/firmas/api/balance/<job>", methods=["GET"])
 @_fp_req()
@@ -26533,7 +26555,7 @@ def _fp_buscar(sid):
 def fp_detalle(sid):
     _L, s = _fp_buscar(sid)
     if not s or not _fp_visible(s, g.fp): return jsonify({"error": "Solicitud no encontrada"}), 404
-    r = dict(s); mt = _fp_resumen(s, g.fp)["mi_turno"]; r["mi_turno"] = mt
+    r = dict(s); mt = _fp_resumen(s, g.fp)["mi_turno"]; r["mi_turno"] = mt; r["balance"] = _fp_bal_publico(s.get("balance"))
     r["firmantes"] = [{k: v for k, v in f.items() if k not in ("navegador",)} for f in s.get("firmantes") or []]
     r["puede_cancelar"] = s["estatus"] == "Pendiente" and (g.fp["rol"] == "Administrador" or s["creado_por"] == g.fp["usuario"])
     return jsonify(r)
@@ -26636,10 +26658,11 @@ def fp_hoja(sid):
     """Hoja de autorización imprimible (Guardar como PDF)."""
     _L, s = _fp_buscar(sid)
     if not s or not _fp_visible(s, g.fp): return "No encontrada", 404
-    e = _html.escape; b = s.get("balance") or {}
+    e = _html.escape; b = _fp_bal_publico(s.get("balance"))
     m = lambda v: "—" if v in (None, "") else f"${float(v):,.2f}"
-    ro = b.get("resultado_operativo"); base = b.get("base")
-    desp = (float(ro) - float(s["monto_usd"])) if ro is not None else None
+    tcomp = b.get("target_compras"); ah = b.get("ahorro")
+    desp = (float(ah) - float(s["monto_usd"])) if ah is not None else None
+    rub = "".join(f"<tr><td>{e(r['rubro'])}</td><td class=r>{m(r['disponible'])}</td></tr>" for r in b.get("rubros") or [])
     filas_aj = "".join(f"<tr><td>{e(a['accion_txt'])}</td><td>{e(a['item'])}</td><td class=r>{e(str(a.get('cantidad_actual') if a.get('cantidad_actual') is not None else ''))}</td>"
                        f"<td class=r>{e(str(a.get('cantidad_nueva') if a.get('cantidad_nueva') is not None else ''))}</td><td>{e(a.get('nota') or '')}</td></tr>" for a in s.get("ajustes") or [])
     col = {"Autorizada": "#15803d", "Rechazada": "#c8102e", "Cancelada": "#64748b"}
@@ -26668,12 +26691,11 @@ def fp_hoja(sid):
       <div style="grid-column:1/3"><b>Documento</b>{e(s['archivo']['nombre'])} · SHA-256 <span style="font-family:monospace;font-size:9px">{s['archivo']['sha256']}</span></div></div>
     {f"<h2>Notas</h2><div style='white-space:pre-wrap'>{e(s['notas'])}</div>" if s.get('notas') else ''}
     {f"<h2>Ajustes a la cotización</h2><table><tr><th>Acción</th><th>Ítem</th><th class=r>Cant. actual</th><th class=r>Cant. nueva</th><th>Nota</th></tr>{filas_aj}</table>" if filas_aj else ''}
-    <h2>Balance comercial del Job al crear la solicitud ({e((b.get('fecha') or s['creado'])[:10])}, USD)</h2><table>
-      <tr><td>Venta (CPO)</td><td class=r>{m(b.get('revenue'))}</td><td>Base (presupuesto disponible)</td><td class=r>{m(base)}</td></tr>
-      <tr><td>Mano de obra</td><td class=r>{m(b.get('amount_wh'))}</td><td>Compras</td><td class=r>{m(b.get('purchasing_total'))}</td></tr>
-      <tr><td>Servicios</td><td class=r>{m(b.get('svc_total'))}</td><td>Recuperaciones</td><td class=r>{m(b.get('recovery_total'))}</td></tr>
-      <tr><td><b>Resultado operativo actual</b></td><td class=r><b>{m(ro)}</b> {f"({b.get('resultado_pct')}%)" if b.get('resultado_pct') is not None else ''}</td>
-          <td><b>Después de esta cotización</b></td><td class=r><b style="color:{'#c8102e' if (desp or 0) < 0 else '#15803d'}">{m(desp)}</b>{f" ({desp / float(base) * 100:.1f}%)" if desp is not None and base else ''}</td></tr></table>
+    <h2>Resultado comercial del Job al crear la solicitud ({e((b.get('fecha') or s['creado'])[:10])}, USD){f" · {e(b['ptsv'])}" if b.get('ptsv') else ''}</h2><table>
+      <tr><td>Target Compras</td><td class=r>{m(tcomp)}</td><td>Purchase Orders ({b.get('n_oc') or 0} OC)</td><td class=r>{m(b.get('compras'))}</td></tr>
+      <tr><td><b>Ahorro comercial actual</b></td><td class=r><b>{m(ah)}</b>{f" ({b['ahorro_pct']}%)" if b.get('ahorro_pct') is not None else ''}</td>
+          <td><b>Después de esta cotización</b></td><td class=r><b style="color:{'#c8102e' if (desp or 0) < 0 else '#15803d'}">{m(desp)}</b>{f" ({desp / float(tcomp) * 100:.1f}%)" if desp is not None and tcomp else ''}</td></tr></table>
+    {f"<table style='margin-top:4px'><tr><th>Composición del Target Compras</th><th class=r>Disponible</th></tr>{rub}</table>" if rub else ''}
     <h2>Firmas</h2><div class="firmas">{firmas}</div>
     {notas_ad}
     <div class="sub" style="margin-top:14px">Cada firma se confirmó con la contraseña personal del firmante. La firma electrónica es la huella SHA-256 de: folio, documento, monto, moneda, Job, firmante, decisión, fecha y nota.</div>
