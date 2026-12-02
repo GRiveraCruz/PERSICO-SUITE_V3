@@ -26392,7 +26392,7 @@ def fp_mi_password():
 def fp_usuarios_list():
     us = _fp_usuarios()
     if g.fp["rol"] != "Administrador":          # los demás solo ven a quién pueden elegir como firmante
-        us = [x for x in us if x.get("activo", True) and x["rol"] in ("Firmante", "Administrador")]
+        us = [x for x in us if x.get("activo", True)]          # rev188: cualquier perfil puede ser firmante
         return jsonify({"usuarios": [{k: x.get(k) for k in ("usuario", "nombre", "puesto", "rol")} for x in us]})
     return jsonify({"usuarios": [_fp_publico(x) for x in us], "accesos": list(reversed(_fp_get("accesos", []) or []))[:100]})
 
@@ -26521,7 +26521,7 @@ def fp_crear():
         except (TypeError, ValueError): tc = 0
         if not tc or tc <= 1: return jsonify({"error": "No hay tipo de cambio del día: captúralo para convertir a USD"}), 400
     monto_usd = round(monto / tc, 2) if moneda == "MXN" else monto
-    validos = {x["usuario"]: x for x in _fp_usuarios() if x.get("activo", True) and x["rol"] in ("Firmante", "Administrador")}
+    validos = {x["usuario"]: x for x in _fp_usuarios() if x.get("activo", True) and x["usuario"] != g.fp["usuario"]}   # rev188: todos los perfiles, menos quien solicita
     firm = []
     for uf in d.get("firmantes") or []:
         if uf in validos and uf not in [x["usuario"] for x in firm]:
@@ -26595,7 +26595,7 @@ def fp_archivo(sid):
     return Response(data, mimetype=mt, headers={"Content-Disposition": f'{disp}; filename="{nombre}"'})
 
 @app.route("/firmas/api/solicitudes/<sid>/firmar", methods=["POST"])
-@_fp_req("Administrador", "Firmante")
+@_fp_req()                                                                     # rev188: firma quien esté asignado, sea cual sea su perfil
 def fp_firmar(sid):
     b = request.json or {}
     dec = b.get("decision")
@@ -26611,6 +26611,7 @@ def fp_firmar(sid):
         if s["estatus"] != "Pendiente": return jsonify({"error": f"La solicitud ya está {s['estatus']}"}), 409
         f = next((y for y in s["firmantes"] if y["usuario"] == g.fp["usuario"]), None)
         if not f: return jsonify({"error": "No eres firmante de esta solicitud"}), 403
+        if s.get("creado_por") == g.fp["usuario"]: return jsonify({"error": "No puedes firmar tu propia solicitud"}), 403   # rev188
         if f.get("decision"): return jsonify({"error": "Ya firmaste esta solicitud"}), 409
         fecha = _fp_ahora()
         huella = hashlib.sha256("|".join([sid, s["archivo"]["sha256"], f"{s['monto']:.2f}", s["moneda"], s["job"], g.fp["usuario"], dec, fecha, nota]).encode()).hexdigest()
