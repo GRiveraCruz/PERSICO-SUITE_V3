@@ -28222,11 +28222,29 @@ def _at_requiere(f):
         return f(*a, **k)
     return w
 
-def _at_pin_hash(pin):
-    """Igual que el kiosco: HMAC-SHA256 con KIOSCO_PIN_SECRET (o la llave de sincronización)."""
+def _at_pin_hashes(pin):
+    """Igual que el kiosco: HMAC-SHA256 del PIN. rev207: se prueban los secretos posibles (KIOSCO_PIN_SECRET,
+    la llave de sincronización de la Suite o la del kiosco, y el de omisión), sin depender de que coincidan."""
     import hmac as _hm, hashlib as _hl
-    sec = _os.environ.get("KIOSCO_PIN_SECRET") or ATTENDANCE_SYNC_KEY or "persico-kiosco"
-    return _hm.new(sec.encode(), str(pin).encode(), _hl.sha256).hexdigest()
+    limpia = lambda v: str(v or "").strip().strip('"').strip("'").strip()
+    secs = []
+    for sec in (_os.environ.get("KIOSCO_PIN_SECRET"), ATTENDANCE_SYNC_KEY, limpia(ATTENDANCE_SYNC_KEY), _os.environ.get("SYNC_API_KEY"), "persico-kiosco"):
+        if sec and sec not in secs: secs.append(sec)
+    return [_hm.new(sec.encode(), str(pin).encode(), _hl.sha256).hexdigest() for sec in secs]
+
+def _at_pin_por_kiosco(pin):
+    """rev207: si el PIN no coincide localmente, se le pregunta al kiosco (ATTENDANCE_URL) con su propio
+    login por PIN; devuelve el tid del trabajador o None."""
+    if not ATTENDANCE_URL: return None
+    try:
+        r = _requests.post(ATTENDANCE_URL + "/api/workers/login-pin", json={"pin": str(pin)}, timeout=12)
+        if r.status_code == 200:
+            w = (r.json() or {}).get("worker") or {}
+            return str(w.get("id") or w.get("tid") or "") or None
+        print(f"[ALMACEN] kiosco login-pin: {r.status_code}")
+    except Exception as e:
+        print(f"[ALMACEN] kiosco login-pin: {e}")
+    return None
 
 def _at_es_almacen(w):
     if "*" in ALMACEN_TERMINAL_PUESTOS: return True
@@ -28237,8 +28255,13 @@ def _at_trabajador(pin=None, tid=None):
     s = _orm.get_session()
     try:
         q = s.query(_orm.KioscoTrabajador, _orm.Personal).join(_orm.Personal, _orm.Personal.tid == _orm.KioscoTrabajador.tid)
-        q = q.filter(_orm.KioscoTrabajador.pin_hash == _at_pin_hash(pin)) if pin is not None else q.filter(_orm.Personal.tid == str(tid or ""))
+        q = q.filter(_orm.KioscoTrabajador.pin_hash.in_(_at_pin_hashes(pin))) if pin is not None else q.filter(_orm.Personal.tid == str(tid or ""))
         row = q.first()
+        if not row and pin is not None:
+            t = _at_pin_por_kiosco(pin)
+            if t:
+                row = (s.query(_orm.KioscoTrabajador, _orm.Personal).join(_orm.Personal, _orm.Personal.tid == _orm.KioscoTrabajador.tid)
+                       .filter(_orm.Personal.tid == t).first())
         if not row: return None
         _k, p = row; d = p.data or {}
         if (d.get("estado") or "Activo") == "Baja": return None
@@ -28300,7 +28323,13 @@ def _at_manuf(job=None):
 @app.route("/api/almacen-terminal/ping")
 @_at_requiere
 def at_ping():
+    try:                                                                         # rev207: diagnóstico del PIN
+        ss = _orm.get_session()
+        try: pines = ss.query(_orm.KioscoTrabajador).filter(_orm.KioscoTrabajador.pin_hash.isnot(None)).count()
+        finally: ss.close()
+    except Exception: pines = None
     return jsonify({"ok": True, "suite": "Persico Suite V2", "consumibles": ALMACEN_TERMINAL_CONSUMIBLES,
+                    "pines_kiosco": pines, "kiosco_url": bool(ATTENDANCE_URL),
                     "familias": [{"id": k, "nombre": n} for k, n in AT_FAMILIAS]})
 
 @app.route("/api/almacen-terminal/login", methods=["POST"])
